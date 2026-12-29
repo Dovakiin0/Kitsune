@@ -46,6 +46,8 @@ export interface Track {
   lang: string;
   url: string;
   default?: boolean;
+  format?: string;
+  headers?: Record<string, string>;
 }
 
 export interface Intro {

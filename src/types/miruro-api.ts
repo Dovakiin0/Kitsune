@@ -282,6 +282,8 @@ export interface StreamSourceItem {
     label?: string;
     lang?: string;
     srclang?: string;
+    format?: string;
+    headers?: Record<string, string>;
     default?: boolean;
   }>;
   priority?: number;
@@ -295,6 +297,8 @@ export interface SubtitleItem {
   lang?: string;
   srclang?: string;
   kind?: string;
+  format?: string;
+  headers?: Record<string, string>;
   default?: boolean;
 }
 

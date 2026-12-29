@@ -108,7 +108,7 @@ function resolveSubLabel(sub: any, fileUrl: string): string {
     const subUrl = sub?.file || sub?.url;
     if (!subUrl) continue;
     if ((sub as any)?.kind === "thumbnails" || subUrl.includes("thumbnails")) continue;
-    const pathKey = subUrl.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
+    const pathKey = subUrl.split("#")[0];
     if (seenSubKeys.has(pathKey)) continue;
     seenSubKeys.add(pathKey);
     const label = resolveSubLabel(sub, subUrl);
@@ -116,6 +116,8 @@ function resolveSubLabel(sub: any, fileUrl: string): string {
       lang: label,
       url: subUrl,
       default: Boolean(sub.default),
+      ...(sub.format ? { format: sub.format } : {}),
+      ...(sub.headers && typeof sub.headers === "object" ? { headers: sub.headers } : {}),
     });
   }
 

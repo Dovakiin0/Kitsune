@@ -115,7 +115,7 @@ function normalizeWatchPayload(data, skipTimes) {
     const fileUrl = sub?.file || sub?.url;
     if (!fileUrl) continue;
     if (sub?.kind === "thumbnails" || fileUrl.includes("thumbnails")) continue;
-    const pathKey = fileUrl.replace(/^https?:\/\/[^/]+/, "").split("?")[0];
+    const pathKey = fileUrl.split("#")[0];
     if (seenSubKeys.has(pathKey)) continue;
     seenSubKeys.add(pathKey);
     const label = resolveSubLabel(sub, fileUrl);
@@ -127,6 +127,8 @@ function normalizeWatchPayload(data, skipTimes) {
       srclang: sub?.srclang || sub?.lang || "en",
       kind: sub?.kind || "captions",
       default: Boolean(sub?.default),
+      ...(sub?.format ? { format: sub.format } : {}),
+      ...(sub?.headers && typeof sub.headers === "object" ? { headers: sub.headers } : {}),
     });
   }
 

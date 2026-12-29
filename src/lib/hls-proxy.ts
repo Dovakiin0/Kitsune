@@ -333,7 +333,7 @@ export async function handleHlsProxyRequest(
       finalContentType = "text/vtt; charset=utf-8";
     } else if (urlWithoutQuery.endsWith(".srt")) {
       finalContentType = "text/plain; charset=utf-8";
-    } else if (urlWithoutQuery.endsWith(".ass")) {
+    } else if (urlWithoutQuery.endsWith(".ass") || urlWithoutQuery.endsWith(".ssa")) {
       finalContentType = "text/x-ssa; charset=utf-8";
     } else if (!finalContentType) {
       finalContentType = "application/octet-stream";

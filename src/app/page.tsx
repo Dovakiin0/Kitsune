@@ -65,6 +65,8 @@ export default function Home() {
 
       <ContinueWatching loading={false} />
 
+      <RecentCommentsSection />
+
       <FeaturedCollection
         loading={isLoadingPopular || isLoadingRecent}
         featuredAnime={[
@@ -91,8 +93,6 @@ export default function Home() {
         hasNextPage={trendingRes?.hasNextPage}
         onPageChange={(p) => setTrendingPage(p)}
       />
-
-      <RecentCommentsSection />
 
       <AnimeSchedule />
 

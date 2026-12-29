@@ -7,8 +7,8 @@ import { useQuery } from "@tanstack/react-query";
 
 const KNOWN_PROVIDERS = [
   "anizone",
-  "reanime",
   "anikoto",
+  "reanime",
   "aniwaves",
   "animegg",
   "animenosub",

@@ -152,8 +152,8 @@ export async function buildEpisodesWithCache(anilistId, media, anizip) {
 
   return {
     mkissa:      mkissa.ok      ? mkissa.data      : { error: mkissa.error,      stack: mkissa.stack },
-    reanime:     reanime.ok     ? reanime.data     : { error: reanime.error,     stack: reanime.stack },
     anikoto:     anikoto.ok     ? anikoto.data     : { error: anikoto.error,     stack: anikoto.stack },
+    reanime:     reanime.ok     ? reanime.data     : { error: reanime.error,     stack: reanime.stack },
     animegg:     animegg.ok     ? animegg.data     : { error: animegg.error,     stack: animegg.stack },
     animenosub:  animenosub.ok  ? animenosub.data  : { error: animenosub.error,  stack: animenosub.stack },
     anizone:     anizone.ok     ? anizone.data     : { error: anizone.error,     stack: anizone.stack },

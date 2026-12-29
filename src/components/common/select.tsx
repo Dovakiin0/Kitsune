@@ -30,13 +30,7 @@ function Select(props: Props) {
   return (
     <SelectCN value={props.value ?? ""} onValueChange={props.onChange}>
       <SelectTrigger className={cn("w-[180px]", props.className)}>
-        {value?.icon ? (
-          <value.icon />
-        ) : props.placeholderIcon ? (
-          <props.placeholderIcon />
-        ) : (
-          <></>
-        )}
+        {!value && props.placeholderIcon && <props.placeholderIcon />}
         <SelectValue placeholder={props.placeholder} />
       </SelectTrigger>
       <SelectContent className={cn("z-[101] text-sm", props.className)}>

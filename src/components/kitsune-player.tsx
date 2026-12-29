@@ -311,14 +311,72 @@ function KitsunePlayer({
       validSubtitles.find((t) => t.default)?.url ||
       validSubtitles[0]?.url;
 
+    const toVttTime = (ts: string) => {
+      const m = ts.trim().match(/^(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})$/);
+      if (!m) return ts.trim();
+      const [, h, min, s, ms] = m;
+      return `${h.padStart(2, "0")}:${min.padStart(2, "0")}:${s.padStart(2, "0")}.${ms.padEnd(3, "0").slice(0, 3)}`;
+    };
+
+    const normalizeSubtitleToVtt = (raw: string): string => {
+      const text = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
+      if (!text) return "WEBVTT\n\n";
+
+      if (text.startsWith("WEBVTT")) {
+        return text
+          .replace(
+            /(\d{1,2}:\d{2}:\d{2}),(\d{1,3})(\s*-->\s*)(\d{1,2}:\d{2}:\d{2}),(\d{1,3})/g,
+            (_m, t1, ms1, arrow, t2, ms2) =>
+              `${toVttTime(`${t1}.${ms1}`)}${arrow}${toVttTime(`${t2}.${ms2}`)}`,
+          )
+          .replace(/^(WEBVTT[^\n]*)\n(?=(?:\d+\n)?\d{1,2}:\d{2}:\d{2})/m, "$1\n\n");
+      }
+
+      if (/^\[Script Info\]/i.test(text) || /^Dialogue:/im.test(text)) {
+        const dialogueRe =
+          /^Dialogue:\s*[^,]+,\s*([^,]+),\s*([^,]+),(?:[^,]*,){6}([\s\S]*)$/i;
+        const cues: string[] = [];
+        for (const line of text.split("\n")) {
+          const m = line.match(dialogueRe);
+          if (!m) continue;
+          const body = m[3]
+            .replace(/\{[^}]*\}/g, "")
+            .replace(/\\[Nn]/g, "\n")
+            .replace(/\\h/g, " ")
+            .split("\n")
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .join("\n");
+          if (!body) continue;
+          cues.push(`${cues.length + 1}\n${toVttTime(m[1])} --> ${toVttTime(m[2])}\n${body}`);
+        }
+        return `WEBVTT\n\n${cues.join("\n\n")}\n`;
+      }
+
+      const converted = text
+        .replace(
+          /(\d{1,2}:\d{2}:\d{2})[,.](\d{1,3})(\s*-->\s*)(\d{1,2}:\d{2}:\d{2})[,.](\d{1,3})/g,
+          (_m, t1, ms1, arrow, t2, ms2) =>
+            `${toVttTime(`${t1}.${ms1}`)}${arrow}${toVttTime(`${t2}.${ms2}`)}`,
+        )
+        .replace(/\{\\([ibu])0\}/gi, "</$1>")
+        .replace(/\{\\([ibu])1\}/gi, "<$1>")
+        .replace(/\{[^}]*\}/g, "");
+      return `WEBVTT\n\n${converted}\n`;
+    };
+
     const defaultTrackObj = validSubtitles.find((t) => t.url === defaultTrack);
     const defaultTrackTitle = defaultTrackObj?.lang || (validSubtitles.length > 0 ? "English" : "Off");
 
     const defaultTrackProxyUrl = defaultTrack
       ? buildStreamProxyUrl({
           url: defaultTrack,
-          referer: firstSource?.referer || episodeInfo?.headers?.Referer,
-          headers: firstSource?.headers,
+          referer:
+            defaultTrackObj?.headers?.Referer ||
+            defaultTrackObj?.headers?.referer ||
+            firstSource?.referer ||
+            episodeInfo?.headers?.Referer,
+          headers: defaultTrackObj?.headers,
         })
       : undefined;
 
@@ -326,20 +384,17 @@ function KitsunePlayer({
       default: track.url === defaultTrack,
       html: track.lang || "Subtitle",
       url: track.url,
+      headers: track.headers,
     }));
 
-    const defaultTrackExt = defaultTrack
-      ? defaultTrack.split("?")[0].split("#")[0].split(".").pop()?.toLowerCase()
-      : "vtt";
-    const defaultTrackType =
-      defaultTrackExt === "srt" || defaultTrackExt === "ass" ? defaultTrackExt : "vtt";
-
-    // Direct Subtitle Option based on subOrDub
+    // Direct Subtitle Option based on subOrDub — always parse via normalizeSubtitleToVtt
+    // so ASS/SSA/SRT/malformed VTT work regardless of URL extension or provider format field.
     const subtitleConfig: Option["subtitle"] =
       subOrDub === "sub" && defaultTrackProxyUrl
         ? {
             url: defaultTrackProxyUrl,
-            type: defaultTrackType,
+            type: "vtt",
+            onVttLoad: normalizeSubtitleToVtt,
             style: {
               color: "#FFFFFF",
               fontSize: "22px",
@@ -508,17 +563,19 @@ function KitsunePlayer({
             if (item.url && typeof item.url === "string") {
               const proxiedUrl = buildStreamProxyUrl({
                 url: item.url,
-                referer: firstSource?.referer || episodeInfo?.headers?.Referer,
-                headers: firstSource?.headers,
+                referer:
+                  item.headers?.Referer ||
+                  item.headers?.referer ||
+                  firstSource?.referer ||
+                  episodeInfo?.headers?.Referer,
+                headers: item.headers,
               });
-              const cleanUrl = item.url.split("?")[0].split("#")[0];
-              const ext = cleanUrl.split(".").pop()?.toLowerCase();
-              const subType = ext === "srt" || ext === "ass" ? ext : "vtt";
 
               art.subtitle.show = true;
               await art.subtitle.switch(proxiedUrl, {
                 name: item.html,
-                type: subType,
+                type: "vtt",
+                onVttLoad: normalizeSubtitleToVtt,
                 escape: false,
                 encoding: "utf-8",
               });
