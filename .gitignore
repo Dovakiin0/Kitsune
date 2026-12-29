@@ -51,3 +51,4 @@ companion/kitsune-companion*
 companion/*.syso
 companion/*.icns
 *.exe
+.env.local

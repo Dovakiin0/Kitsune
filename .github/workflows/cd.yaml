@@ -28,6 +28,8 @@ jobs:
         uses: SpicyPizza/create-envfile@v2.0
         with:
           envkey_NEXT_PUBLIC_POCKETBASE_URL: ${{secrets.NEXT_PUBLIC_POCKETBASE_URL}}
+          envkey_NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN: ${{secrets.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN}}
+          envkey_NEXT_PUBLIC_POSTHOG_HOST: ${{secrets.NEXT_PUBLIC_POSTHOG_HOST}}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v4
