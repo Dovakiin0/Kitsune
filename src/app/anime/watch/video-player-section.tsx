@@ -7,7 +7,10 @@ import dynamic from "next/dynamic";
 const KitsunePlayer = dynamic(() => import("@/components/kitsune-player"), {
   ssr: false,
 });
-import { useGetEpisodeData } from "@/query/get-episode-data";
+import { getEpisodeData, useGetEpisodeData } from "@/query/get-episode-data";
+import { GET_EPISODE_DATA } from "@/constants/query-keys";
+import { useQueryClient } from "@tanstack/react-query";
+import { useWatchProgress } from "@/hooks/use-watch-progress";
 import {
   Captions,
   Mic,
@@ -23,8 +26,6 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 import { useGetAllEpisodes } from "@/query/get-all-episodes";
-import useBookMarks from "@/hooks/use-get-bookmark";
-import { useGetSourceAvailable } from "@/query/get-source-available";
 import {
   COMPANION_DOWNLOAD_URL,
   COMPANION_UI_URL,
@@ -32,13 +33,13 @@ import {
 } from "@/lib/local-proxy";
 
 const VideoPlayerSection = () => {
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const animeIdParam = searchParams.get("anime") || "";
   const epParam = searchParams.get("ep");
   const episodeIdParam = searchParams.get("episode") || "";
   const { selectedEpisode, setSelectedEpisode, anime } = useAnimeStore();
 
-  const { data: isSourceAvailable } = useGetSourceAvailable();
   const { data: allEpisodesData, isLoading: isLoadingEpisodes } =
     useGetAllEpisodes(animeIdParam);
 
@@ -97,15 +98,6 @@ const VideoPlayerSection = () => {
 
   const [autoSkip, setAutoSkip] = useState<boolean>(true);
   const [preferredCategory, setPreferredCategory] = useState<"sub" | "dub">("sub");
-
-  const { createOrUpdateBookMark, syncWatchProgress } = useBookMarks({
-    animeID: animeIdParam,
-    populate: false,
-  });
-
-  const fallbackBookmarkIdRef = React.useRef<string | null>(null);
-  const fallbackWatchedRecordIdRef = React.useRef<string | null>(null);
-  const lastSyncedTimeRef = React.useRef<number>(0);
 
   useEffect(() => {
     const storedSkip = localStorage.getItem("autoSkip");
@@ -231,33 +223,20 @@ const VideoPlayerSection = () => {
     !activeEpisodeId.includes("watch/") ||
     (!isLoadingData && (!episodeData || !episodeData.sources?.length));
 
+  const { reportProgress: reportFallbackProgress } = useWatchProgress({
+    animeId: String(animeIdParam || anime?.anime?.info?.id || "0"),
+    animeTitle: anime?.anime?.info?.name || "Anime",
+    animeImage: anime?.anime?.info?.poster || "",
+    episodeId: activeEpisodeId,
+    episodeNumber: Number(currentEpNumber) || 1,
+    enabled: Boolean(isFallbackActive && animeIdParam && activeEpisodeId),
+  });
+
   // Listen to postMessage events from Fallback Player iframe (megaplay.buzz)
   useEffect(() => {
-    fallbackWatchedRecordIdRef.current = null;
-    lastSyncedTimeRef.current = 0;
-
     if (!isFallbackActive || !animeIdParam || !activeEpisodeId) return;
 
-    let isMounted = true;
-
-    const initBookmark = async () => {
-      const animeName = anime?.anime?.info?.name || "Anime";
-      const poster = anime?.anime?.info?.poster || "";
-      const bId = await createOrUpdateBookMark(
-        animeIdParam,
-        animeName,
-        poster,
-        "watching",
-        false,
-      );
-      if (isMounted) {
-        fallbackBookmarkIdRef.current = bId;
-      }
-    };
-
-    initBookmark();
-
-    const handleIframeMessage = async (event: MessageEvent) => {
+    const handleIframeMessage = (event: MessageEvent) => {
       let data = event.data;
       if (typeof data === "string") {
         try {
@@ -266,61 +245,46 @@ const VideoPlayerSection = () => {
           return;
         }
       }
-
       if (!data || typeof data !== "object") return;
 
-      let currentTime: number | null = null;
-      let duration: number | null = null;
-
-      if (typeof data.currentTime === "number") {
-        currentTime = data.currentTime;
-      } else if (typeof data.time === "number") {
-        currentTime = data.time;
-      }
-
-      if (typeof data.duration === "number") {
-        duration = data.duration;
-      }
-
-      const isComplete = data.event === "complete";
+      const currentTime =
+        typeof data.currentTime === "number"
+          ? data.currentTime
+          : typeof data.time === "number"
+            ? data.time
+            : null;
+      const duration = typeof data.duration === "number" ? data.duration : null;
 
       if (currentTime !== null && duration !== null && duration > 0) {
-        const now = Math.floor(currentTime);
-        if (isComplete || Math.abs(now - lastSyncedTimeRef.current) >= 10) {
-          lastSyncedTimeRef.current = now;
-
-          if (fallbackBookmarkIdRef.current) {
-            const recordId = await syncWatchProgress(
-              fallbackBookmarkIdRef.current,
-              fallbackWatchedRecordIdRef.current,
-              {
-                episodeId: activeEpisodeId,
-                episodeNumber: Number(currentEpNumber) || 1,
-                current: currentTime,
-                duration: duration,
-              },
-            );
-            if (recordId && isMounted) {
-              fallbackWatchedRecordIdRef.current = recordId;
-            }
-          }
-        }
+        reportFallbackProgress(currentTime, duration, data.event === "complete");
       }
     };
 
     window.addEventListener("message", handleIframeMessage);
     return () => {
-      isMounted = false;
       window.removeEventListener("message", handleIframeMessage);
     };
+  }, [isFallbackActive, activeEpisodeId, animeIdParam, reportFallbackProgress]);
+
+  const prefetchNextEpisode = React.useCallback(() => {
+    const nextEpNum = currentEpNumber + 1;
+    const pData = rawProviders[currentProviderName]?.episodes?.[activeCategory] || [];
+    const nextId =
+      pData.find((ep: any) => Number(ep.number) === nextEpNum)?.id ||
+      allEpisodesData?.episodes?.find((e) => e.number === nextEpNum)?.episodeId;
+    if (nextId && String(nextId).includes("watch/")) {
+      void queryClient.prefetchQuery({
+        queryKey: [GET_EPISODE_DATA, nextId],
+        queryFn: () => getEpisodeData(nextId),
+      });
+    }
   }, [
-    isFallbackActive,
-    activeEpisodeId,
-    animeIdParam,
-    anime,
     currentEpNumber,
-    createOrUpdateBookMark,
-    syncWatchProgress,
+    currentProviderName,
+    activeCategory,
+    rawProviders,
+    allEpisodesData?.episodes,
+    queryClient,
   ]);
 
   const handleProviderSelect = (pName: string, category: "sub" | "dub") => {
@@ -385,7 +349,6 @@ const VideoPlayerSection = () => {
         </div>
       ) : (
         <KitsunePlayer
-          key={`${activeEpisodeId}-${episodeData.sources?.[0]?.url}`}
           episodeInfo={episodeData}
           serversData={{
             episodeId: activeEpisodeId,
@@ -408,6 +371,7 @@ const VideoPlayerSection = () => {
           subOrDub={activeCategory}
           autoSkip={autoSkip}
           onError={tryNextProviderOrFallback}
+          onNearEnd={prefetchNextEpisode}
         />
       )}
 

@@ -408,51 +408,77 @@ async function handleWatch(anilistId, audio, epNum, ctx = {}) {
   const subSeen = new Set();
   const dlSeen = new Set();
 
+  const uniqueServers = [];
   for (const item of serverItems) {
     const serverKey = `${item.name}:${item.subtitleType || item.serverType || audio}`;
     if (serverSeen.has(serverKey)) continue;
     serverSeen.add(serverKey);
+    uniqueServers.push(item);
+  }
 
-    const resolved = item.linkId.startsWith("http")
-      ? { result: { url: item.linkId } }
-      : await getJSON(`${ANIKOTO}/ajax/server?get=${encodeURIComponent(item.linkId)}`, {
-          "X-Requested-With": "XMLHttpRequest",
-          Referer: `${ANIKOTO}/`
-        }).catch(() => null);
+  const withServerTimeout = (promise, ms = 8_000) => {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), ms);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
 
-    const embedUrl = resolved?.result?.url;
-    if (!embedUrl) continue;
+  const serverResults = await Promise.all(
+    uniqueServers.map((item) =>
+      withServerTimeout(
+        (async () => {
+          const resolved = item.linkId.startsWith("http")
+            ? { result: { url: item.linkId } }
+            : await getJSON(`${ANIKOTO}/ajax/server?get=${encodeURIComponent(item.linkId)}`, {
+                "X-Requested-With": "XMLHttpRequest",
+                Referer: `${ANIKOTO}/`
+              }).catch(() => null);
 
-    let serverIntro = { start: 0, end: 0 };
-    let serverOutro = { start: 0, end: 0 };
+          const embedUrl = resolved?.result?.url;
+          if (!embedUrl) return null;
 
-    if (resolved?.result?.skip_data?.intro?.length === 2) {
-      const [s, e] = resolved.result.skip_data.intro;
-      if (s || e) serverIntro = { start: Number(s) || 0, end: Number(e) || 0 };
-    }
-    if (resolved?.result?.skip_data?.outro?.length === 2) {
-      const [s, e] = resolved.result.skip_data.outro;
-      if (s || e) serverOutro = { start: Number(s) || 0, end: Number(e) || 0 };
-    }
+          let serverIntro = { start: 0, end: 0 };
+          let serverOutro = { start: 0, end: 0 };
 
-    const hlsSources = [];
+          if (resolved?.result?.skip_data?.intro?.length === 2) {
+            const [s, e] = resolved.result.skip_data.intro;
+            if (s || e) serverIntro = { start: Number(s) || 0, end: Number(e) || 0 };
+          }
+          if (resolved?.result?.skip_data?.outro?.length === 2) {
+            const [s, e] = resolved.result.skip_data.outro;
+            if (s || e) serverOutro = { start: Number(s) || 0, end: Number(e) || 0 };
+          }
 
-    if (embedUrl.includes("#aHR0c")) {
-      const b64 = embedUrl.split("#")[1];
-      try {
-        const decodedUrl = atob(b64);
-        if (decodedUrl.includes(".m3u8")) {
-          hlsSources.push({ url: decodedUrl, variant: null });
-        }
-      } catch (e) {}
-    }
+          const hlsSources = [];
+          if (embedUrl.includes("#aHR0c")) {
+            const b64 = embedUrl.split("#")[1];
+            try {
+              const decodedUrl = atob(b64);
+              if (decodedUrl.includes(".m3u8")) {
+                hlsSources.push({ url: decodedUrl, variant: null });
+              }
+            } catch (e) {}
+          }
 
-    const extracted = await extractEmbedSource(embedUrl);
+          const extracted = await extractEmbedSource(embedUrl).catch(() => null);
+          return { item, embedUrl, serverIntro, serverOutro, hlsSources, extracted };
+        })(),
+      ),
+    ),
+  );
+
+  for (const res of serverResults) {
+    if (!res) continue;
+    const { item, embedUrl, hlsSources, extracted } = res;
+    let { serverIntro, serverOutro } = res;
     const itemSubs = [];
 
     if (extracted?.sources?.length) {
       for (const source of extracted.sources) {
-        if (!hlsSources.some((item) => item.url === source.url)) hlsSources.push(source);
+        if (!hlsSources.some((s) => s.url === source.url)) hlsSources.push(source);
       }
 
       for (const t of extracted.tracks ?? []) {

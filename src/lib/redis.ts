@@ -263,9 +263,27 @@ export async function redisDel(...keys: string[]): Promise<void> {
 }
 
 export async function redisKeys(pattern: string): Promise<string[]> {
-  const res = await redisClient.exec(["KEYS", `kitsune:${pattern}`]);
-  if (!Array.isArray(res)) return [];
-  return res.map((k: string) => String(k).replace(/^kitsune:/, ""));
+  const keys = new Set<string>();
+  let cursor = "0";
+  for (let i = 0; i < 200; i++) {
+    const res = await redisClient.exec([
+      "SCAN",
+      cursor,
+      "MATCH",
+      `kitsune:${pattern}`,
+      "COUNT",
+      100,
+    ]);
+    if (!Array.isArray(res) || res.length < 2) break;
+    cursor = String(res[0] ?? "0");
+    if (Array.isArray(res[1])) {
+      for (const k of res[1]) {
+        keys.add(String(k).replace(/^kitsune:/, ""));
+      }
+    }
+    if (cursor === "0") break;
+  }
+  return Array.from(keys);
 }
 
 export function isRedisConfigured(): boolean {

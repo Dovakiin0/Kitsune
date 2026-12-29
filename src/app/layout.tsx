@@ -60,6 +60,10 @@ export default function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <head>
         <link rel="icon" href="/icon.png" type="image/png" sizes="192x192" />
+        <link rel="preconnect" href="https://graphql.anilist.co" />
+        {process.env.NEXT_PUBLIC_POCKETBASE_URL && (
+          <link rel="preconnect" href={process.env.NEXT_PUBLIC_POCKETBASE_URL} />
+        )}
       </head>
       <body
         className={`${geistSans.className} antialiased max-w-[100vw] overflow-x-hidden`}

@@ -68,8 +68,18 @@ function orderEpisodeFields(data) {
   return { ...data, episodes };
 }
 
+const PROVIDER_TIMEOUT_MS = 8_000;
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function safe(label, fn) {
-  try   { return { ok: true,  data: orderEpisodeFields(await fn()) }; }
+  try   { return { ok: true,  data: orderEpisodeFields(await withTimeout(Promise.resolve().then(fn), PROVIDER_TIMEOUT_MS, label)) }; }
   catch (e) { console.error(`[ep:${label}]`, e.message); return { ok: false, error: e.message, stack: e.stack }; }
 }
 
