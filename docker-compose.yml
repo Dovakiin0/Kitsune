@@ -11,6 +11,9 @@ services:
     environment:
       - NEXT_PUBLIC_POCKETBASE_URL=http://localhost:8090
       - REDIS_URL=redis://redis:6379
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
+      - PROXY_SECRET=${PROXY_SECRET:-}
+      - STRICT_ORIGIN_CHECK=${STRICT_ORIGIN_CHECK:-false}
     depends_on:
       - redis
 

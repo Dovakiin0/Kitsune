@@ -7,11 +7,23 @@ import {
 } from "../src/lib/subtitles";
 import {
   decryptFlixManifest,
+  fetchValidatedUpstream,
   isBlockedIp,
   rewriteM3u8Manifest,
   unwrapFlixImageSegment,
   validateProxyUrl,
 } from "../src/lib/hls-proxy";
+import {
+  applyCorsHeaders,
+  getCorsHeaders,
+  isOriginAllowed,
+  isRequestCrossSiteForbidden,
+} from "../src/lib/cors";
+import {
+  signProxyUrl,
+  signWatchPayload,
+  verifyProxySignature,
+} from "../src/lib/proxy-signature";
 
 describe("subtitle normalization", () => {
   it("normalizes timestamps with 1-digit hours and 1-2 digit ms", () => {
@@ -136,5 +148,136 @@ describe("HLS proxy SSRF protection and manifest/segment transforms", () => {
     const unwrapped = unwrapFlixImageSegment(Buffer.concat([pngHeader, tsPayload]));
     assert.equal(unwrapped.unwrapped, true);
     assert.deepEqual(unwrapped.body, tsPayload);
+  });
+
+  it("blocks upstream redirects pointing to private IPs", async () => {
+    const blocked = await fetchValidatedUpstream(
+      "https://cdn.example.com/start.m3u8",
+      {},
+      {
+        fetchFn: async () =>
+          new Response(null, {
+            status: 302,
+            headers: { Location: "http://127.0.0.1:8090/api/secret" },
+          }),
+        lookupFn: async () => [{ address: "127.0.0.1" }],
+      },
+    );
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) assert.equal(blocked.status, 403);
+
+    let calls = 0;
+    const allowed = await fetchValidatedUpstream(
+      "https://cdn.example.com/start.m3u8",
+      {},
+      {
+        fetchFn: async (url) => {
+          calls++;
+          if (calls === 1) {
+            return new Response(null, {
+              status: 302,
+              headers: { Location: "https://edge.example.com/final.m3u8" },
+            });
+          }
+          assert.equal(url, "https://edge.example.com/final.m3u8");
+          return new Response("#EXTM3U", { status: 200 });
+        },
+        lookupFn: async () => [{ address: "93.184.216.34" }],
+      },
+    );
+    assert.equal(allowed.ok, true);
+    assert.equal(calls, 2);
+  });
+});
+
+describe("CORS allowlist and proxy URL signing", () => {
+  it("reflects only configured ALLOWED_ORIGINS and strips wildcard headers", () => {
+    const prevOrigins = process.env.ALLOWED_ORIGINS;
+    const prevEnv = process.env.NODE_ENV;
+    process.env.ALLOWED_ORIGINS = "https://kitsune.example.com, https://www.kitsune.example.com/";
+    try {
+      assert.equal(isOriginAllowed("https://kitsune.example.com"), true);
+      assert.equal(isOriginAllowed("https://www.kitsune.example.com"), true);
+      assert.equal(isOriginAllowed("https://evil.example.com"), false);
+      assert.equal(isOriginAllowed("*"), false);
+
+      const allowedReq = new Request("https://kitsune.example.com/api/search", {
+        headers: { Origin: "https://kitsune.example.com" },
+      });
+      const allowedHeaders = getCorsHeaders(allowedReq);
+      assert.equal(allowedHeaders["Access-Control-Allow-Origin"], "https://kitsune.example.com");
+      assert.equal(allowedHeaders.Vary, "Origin");
+
+      const evilReq = new Request("https://kitsune.example.com/api/search", {
+        headers: { Origin: "https://evil.example.com" },
+      });
+      const evilHeaders = getCorsHeaders(evilReq);
+      assert.equal(evilHeaders["Access-Control-Allow-Origin"], undefined);
+      assert.equal(isRequestCrossSiteForbidden(evilReq).blocked, true);
+
+      const crossSiteReq = new Request("https://kitsune.example.com/api/proxy", {
+        headers: { "Sec-Fetch-Site": "cross-site" },
+      });
+      assert.equal(isRequestCrossSiteForbidden(crossSiteReq).blocked, true);
+
+      const upstreamRes = new Response("ok", {
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Private-Network": "true",
+        },
+      });
+      const sanitized = applyCorsHeaders(evilReq, upstreamRes);
+      assert.equal(sanitized.headers.get("access-control-allow-origin"), null);
+      assert.equal(sanitized.headers.get("access-control-allow-private-network"), null);
+    } finally {
+      if (prevOrigins === undefined) delete process.env.ALLOWED_ORIGINS;
+      else process.env.ALLOWED_ORIGINS = prevOrigins;
+      (process.env as any).NODE_ENV = prevEnv;
+    }
+  });
+
+  it("signs, verifies, and rejects tampered or expired proxy URLs", () => {
+    const prevSecret = process.env.PROXY_SECRET;
+    process.env.PROXY_SECRET = "test-secret-for-unit-tests";
+    try {
+      const target = "https://cdn.example.com/hls/master.m3u8";
+      const { exp, sig } = signProxyUrl(target, 60_000, 1_000_000_000);
+      assert.equal(verifyProxySignature(target, exp, sig, 1_000_000).ok, true);
+      assert.equal(
+        verifyProxySignature("https://cdn.example.com/hls/other.m3u8", exp, sig, 1_000_000).ok,
+        false,
+      );
+      assert.equal(verifyProxySignature(target, exp, sig, 1_000_120).ok, false);
+      assert.equal(verifyProxySignature(target, null, null, 1_000_000).ok, false);
+
+      const signed = signWatchPayload<any>({
+        streams: [
+          {
+            url: target,
+            type: "hls",
+            subtitles: [{ url: "https://cdn.example.com/sub.vtt" }],
+          },
+        ],
+        subtitles: [{ file: "https://cdn.example.com/en.vtt", url: "https://cdn.example.com/en.vtt" }],
+      });
+      assert.ok(signed.streams[0].proxySig && signed.streams[0].proxyExp);
+      assert.ok(signed.streams[0].subtitles[0].proxySig);
+      assert.ok(signed.subtitles[0].proxySig);
+
+      const manifestOut = rewriteM3u8Manifest(
+        "#EXTM3U\nseg-001.ts",
+        "https://cdn.example.com/hls/ep1/index.m3u8",
+        "https://cdn.example.com",
+        "/api/proxy",
+        "",
+        "",
+        "",
+        (url) => signProxyUrl(url, 60_000, 1_000_000_000),
+      );
+      assert.ok(manifestOut.includes("&exp=") && manifestOut.includes("&sig="));
+    } finally {
+      if (prevSecret === undefined) delete process.env.PROXY_SECRET;
+      else process.env.PROXY_SECRET = prevSecret;
+    }
   });
 });

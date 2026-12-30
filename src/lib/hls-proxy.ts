@@ -2,8 +2,11 @@ import { createHash } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { redisGet, redisSet } from "@/lib/redis";
+import { getCorsHeaders } from "@/lib/cors";
+import { signProxyUrl, verifyProxySignature } from "@/lib/proxy-signature";
 
 const UPSTREAM_FETCH_TIMEOUT_MS = 15_000;
+const MAX_REDIRECT_HOPS = 5;
 
 function isPrivateIpv4(ip: string): boolean {
   const parts = ip.split(".").map(Number);
@@ -130,6 +133,7 @@ export function rewriteM3u8Manifest(
   referer: string,
   headersParam: string,
   playlistKey: string,
+  signFn?: (absUrl: string) => { exp: string; sig: string },
 ): string {
   const urlWithoutQuery = targetUrl.split("?")[0];
   const baseUrl = urlWithoutQuery.substring(0, urlWithoutQuery.lastIndexOf("/") + 1);
@@ -140,6 +144,11 @@ export function rewriteM3u8Manifest(
     if (referer) params.set("referer", referer);
     if (headersParam) params.set("headers", headersParam);
     if (includePlaylistKey && playlistKey) params.set("playlist_key", playlistKey);
+    if (signFn) {
+      const { exp, sig } = signFn(absUrl);
+      params.set("exp", exp);
+      params.set("sig", sig);
+    }
     return `${proxyPathPrefix}?${params.toString()}`;
   };
 
@@ -183,13 +192,6 @@ export function rewriteM3u8Manifest(
     .join("\n");
 }
 
-export const CORS_PNA_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "*",
-  "Access-Control-Allow-Private-Network": "true",
-};
-
 const PROXY_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const MAX_REDIS_CACHE_BYTES = 256 * 1024; // 256 KB cap: caches manifests/subtitles/keys without OOMing on video segments
 
@@ -197,9 +199,88 @@ interface CachedProxyPayload {
   contentType: string;
   cacheControl: string;
   bodyBase64: string;
+  isRawManifest?: boolean;
 }
 
-const proxyInflight = new Map<string, Promise<{ status: number; headers: Record<string, string>; body: Uint8Array }>>();
+interface ProxyWorkResult {
+  status: number;
+  contentType?: string;
+  cacheControl?: string;
+  body: Uint8Array;
+  isRawManifest?: boolean;
+}
+
+const proxyInflight = new Map<string, Promise<ProxyWorkResult>>();
+
+type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+export async function fetchValidatedUpstream(
+  initialUrl: string,
+  headers: Record<string, string>,
+  options: {
+    fetchFn?: FetchFn;
+    lookupFn?: LookupFn;
+    maxRedirects?: number;
+    timeoutMs?: number;
+  } = {},
+): Promise<{ ok: true; response: Response } | { ok: false; status: number; reason: string }> {
+  const fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
+  const maxRedirects = options.maxRedirects ?? MAX_REDIRECT_HOPS;
+  const timeoutMs = options.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS;
+
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const res = await fetchFn(currentUrl, {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (!REDIRECT_STATUSES.has(res.status)) {
+      return { ok: true, response: res };
+    }
+
+    const location = res.headers.get("location");
+    if (!location) {
+      return { ok: true, response: res };
+    }
+
+    if (hop === maxRedirects) {
+      return { ok: false, status: 502, reason: "Too many upstream redirects" };
+    }
+
+    let nextUrl: string;
+    try {
+      nextUrl = new URL(location, currentUrl).toString();
+    } catch {
+      return { ok: false, status: 403, reason: "Invalid redirect location" };
+    }
+
+    const validation = await validateProxyUrl(nextUrl, options.lookupFn);
+    if (!validation.ok) {
+      return { ok: false, status: 403, reason: `Blocked redirect target: ${validation.reason}` };
+    }
+
+    currentUrl = validation.url.toString();
+  }
+
+  return { ok: false, status: 502, reason: "Too many upstream redirects" };
+}
+
+function sanitizeCustomHeaders(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = String(k).trim();
+    if (!key || key.toLowerCase() === "host" || /[\r\n]/.test(key)) continue;
+    if (typeof v !== "string") continue;
+    const val = v.replace(/[\r\n]+/g, " ").trim();
+    out[key] = val;
+  }
+  return out;
+}
 
 const FLIX_IMAGE_SEGMENT_XOR_KEY = Uint8Array.from([
   157, 42, 241, 71, 179, 142, 92, 112,
@@ -276,13 +357,15 @@ export function unwrapFlixImageSegment(bodyBuffer: Buffer): {
 export async function handleHlsProxyRequest(
   requestUrl: string,
   proxyPathPrefix: string = "/api/proxy",
+  request?: Request | { headers: Headers },
 ): Promise<Response> {
+  const corsHeaders = getCorsHeaders(request);
   const parsedReqUrl = new URL(requestUrl, "http://localhost");
   const searchParams = parsedReqUrl.searchParams;
 
   let targetUrl = searchParams.get("url") || "";
   if (!targetUrl) {
-    const urlMatch = requestUrl.match(/[?&]url=([^&]+(?:&(?!(?:referer|headers|playlist_key)=)[^&]+)*)/);
+    const urlMatch = requestUrl.match(/[?&]url=([^&]+(?:&(?!(?:referer|headers|playlist_key|exp|sig)=)[^&]+)*)/);
     if (urlMatch?.[1]) {
       try {
         targetUrl = decodeURIComponent(urlMatch[1]);
@@ -295,11 +378,21 @@ export async function handleHlsProxyRequest(
   const refererParam = searchParams.get("referer") || "";
   const headersParam = searchParams.get("headers") || "";
   const playlistKey = searchParams.get("playlist_key") || "";
+  const sigParam = searchParams.get("sig");
+  const expParam = searchParams.get("exp");
 
   if (!targetUrl) {
     return new Response("Missing url parameter", {
       status: 400,
-      headers: CORS_PNA_HEADERS,
+      headers: corsHeaders,
+    });
+  }
+
+  const sigCheck = verifyProxySignature(targetUrl, expParam, sigParam);
+  if (!sigCheck.ok) {
+    return new Response(sigCheck.reason, {
+      status: 403,
+      headers: corsHeaders,
     });
   }
 
@@ -307,7 +400,7 @@ export async function handleHlsProxyRequest(
   if (!validation.ok) {
     return new Response(validation.reason, {
       status: 403,
-      headers: CORS_PNA_HEADERS,
+      headers: corsHeaders,
     });
   }
 
@@ -323,50 +416,35 @@ export async function handleHlsProxyRequest(
   const isLikelyManifest = Boolean(playlistKey) || lowerPath.endsWith(".m3u8");
   const isCacheableTarget = isLikelyManifest || isSubtitleUrl;
 
-  const cacheKey = `proxy:v1:${createHash("sha1")
+  const cacheKey = `proxy:raw:v2:${createHash("sha1")
     .update(`${proxyPathPrefix}|${targetUrl}|${refererParam}|${headersParam}|${playlistKey}`)
     .digest("hex")}`;
 
-  if (isCacheableTarget) {
-    const cachedRaw = await redisGet(cacheKey);
-    if (cachedRaw) {
-      try {
-        const parsed = JSON.parse(cachedRaw) as CachedProxyPayload;
-        if (parsed?.bodyBase64 && parsed?.contentType) {
-          return new Response(new Uint8Array(Buffer.from(parsed.bodyBase64, "base64")), {
-            status: 200,
-            headers: {
-              ...CORS_PNA_HEADERS,
-              "Content-Type": parsed.contentType,
-              "Cache-Control": parsed.cacheControl || "public, max-age=1800",
-            },
-          });
-        }
-      } catch {
-        // Fall through on malformed cache entry
-      }
-    }
-
-    if (proxyInflight.has(cacheKey)) {
-      try {
-        const shared = await proxyInflight.get(cacheKey)!;
-        return new Response(new Uint8Array(shared.body), {
-          status: shared.status,
-          headers: shared.headers,
-        });
-      } catch {
-        // Fall through if shared request failed
-      }
-    }
-  }
+  const renderManifestResponse = (manifestText: string) => {
+    const rewritten = rewriteM3u8Manifest(
+      manifestText,
+      targetUrl,
+      origin,
+      proxyPathPrefix,
+      referer,
+      headersParam,
+      playlistKey,
+      signProxyUrl,
+    );
+    return new Response(rewritten, {
+      status: 200,
+      headers: {
+        ...corsHeaders,
+        "Content-Type": "application/vnd.apple.mpegurl",
+        "Cache-Control": "no-cache",
+      },
+    });
+  };
 
   let customHeaders: Record<string, string> = {};
   if (headersParam) {
     try {
-      const parsed = JSON.parse(headersParam);
-      if (parsed && typeof parsed === "object") {
-        customHeaders = parsed;
-      }
+      customHeaders = sanitizeCustomHeaders(JSON.parse(headersParam));
     } catch {
       // Ignore malformed headers JSON
     }
@@ -393,6 +471,49 @@ export async function handleHlsProxyRequest(
     refererOrigin = origin;
   }
 
+  if (isCacheableTarget) {
+    const cachedRaw = await redisGet(cacheKey);
+    if (cachedRaw) {
+      try {
+        const parsed = JSON.parse(cachedRaw) as CachedProxyPayload;
+        if (parsed?.bodyBase64 && parsed?.contentType) {
+          const decoded = Buffer.from(parsed.bodyBase64, "base64");
+          if (parsed.isRawManifest) {
+            return renderManifestResponse(decoded.toString("utf8"));
+          }
+          return new Response(new Uint8Array(decoded), {
+            status: 200,
+            headers: {
+              ...corsHeaders,
+              "Content-Type": parsed.contentType,
+              "Cache-Control": parsed.cacheControl || "public, max-age=1800",
+            },
+          });
+        }
+      } catch {
+        // Fall through on malformed cache entry
+      }
+    }
+
+    if (proxyInflight.has(cacheKey)) {
+      try {
+        const shared = await proxyInflight.get(cacheKey)!;
+        if (shared.isRawManifest && shared.status === 200) {
+          return renderManifestResponse(Buffer.from(shared.body).toString("utf8"));
+        }
+        const sharedHeaders: Record<string, string> = { ...corsHeaders };
+        if (shared.contentType) sharedHeaders["Content-Type"] = shared.contentType;
+        if (shared.cacheControl) sharedHeaders["Cache-Control"] = shared.cacheControl;
+        return new Response(new Uint8Array(shared.body), {
+          status: shared.status,
+          headers: sharedHeaders,
+        });
+      } catch {
+        // Fall through if shared request failed
+      }
+    }
+  }
+
   const baseHeaders: Record<string, string> = {
     "User-Agent":
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -407,32 +528,34 @@ export async function handleHlsProxyRequest(
     Origin: customHeaders.Origin || customHeaders.origin || refererOrigin,
   };
 
-  const fetchUpstream = async (): Promise<Response> => {
-    let res = await fetch(targetUrl, {
-      headers: fetchHeaders,
-      redirect: "follow",
-      signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
-    });
+  const fetchUpstream = async (): Promise<
+    { ok: true; response: Response } | { ok: false; status: number; reason: string }
+  > => {
+    const first = await fetchValidatedUpstream(targetUrl, fetchHeaders);
+    if (!first.ok) return first;
 
-    if (!res.ok && (res.status === 404 || res.status === 403)) {
-      res = await fetch(targetUrl, {
-        headers: baseHeaders,
-        redirect: "follow",
-        signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
-      });
+    if (!first.response.ok && (first.response.status === 404 || first.response.status === 403)) {
+      return fetchValidatedUpstream(targetUrl, baseHeaders);
     }
-    return res;
+    return first;
   };
 
   // Fast streaming path for regular video segments: peek first >=12 bytes to detect
   // Flix image-wrapped segments, otherwise stream directly without full RAM buffering.
   if (!isCacheableTarget) {
     try {
-      const response = await fetchUpstream();
+      const upstream = await fetchUpstream();
+      if (!upstream.ok) {
+        return new Response(upstream.reason, {
+          status: upstream.status,
+          headers: corsHeaders,
+        });
+      }
+      const response = upstream.response;
       if (!response.ok) {
         return new Response(
           `Proxy target returned status: ${response.status} ${response.statusText}`,
-          { status: response.status, headers: CORS_PNA_HEADERS },
+          { status: response.status, headers: corsHeaders },
         );
       }
 
@@ -482,7 +605,7 @@ export async function handleHlsProxyRequest(
           });
 
           const outHeaders: Record<string, string> = {
-            ...CORS_PNA_HEADERS,
+            ...corsHeaders,
             "Content-Type": contentType || "application/octet-stream",
             "Cache-Control": "public, max-age=3600",
           };
@@ -503,7 +626,7 @@ export async function handleHlsProxyRequest(
         return new Response(new Uint8Array(unwrappedBody), {
           status: 200,
           headers: {
-            ...CORS_PNA_HEADERS,
+            ...corsHeaders,
             "Content-Type": "video/mp2t",
             "Cache-Control": "public, max-age=3600",
           },
@@ -513,41 +636,27 @@ export async function handleHlsProxyRequest(
       // Upstream turned out to be an m3u8 manifest without .m3u8 extension
       const rawBuffer = Buffer.from(await response.arrayBuffer());
       const manifestText = decryptFlixManifest(rawBuffer, playlistKey || undefined);
-      const rewritten = rewriteM3u8Manifest(
-        manifestText,
-        targetUrl,
-        origin,
-        proxyPathPrefix,
-        referer,
-        headersParam,
-        playlistKey,
-      );
-      return new Response(rewritten, {
-        status: 200,
-        headers: {
-          ...CORS_PNA_HEADERS,
-          "Content-Type": "application/vnd.apple.mpegurl",
-          "Cache-Control": "no-cache",
-        },
-      });
+      return renderManifestResponse(manifestText);
     } catch (error: any) {
       return new Response(`Proxy server error: ${error?.message || "Unknown"}`, {
         status: 500,
-        headers: CORS_PNA_HEADERS,
+        headers: corsHeaders,
       });
     }
   }
 
-  const workPromise = (async (): Promise<{
-    status: number;
-    headers: Record<string, string>;
-    body: Uint8Array;
-  }> => {
-    const response = await fetchUpstream();
+  const workPromise = (async (): Promise<ProxyWorkResult> => {
+    const upstream = await fetchUpstream();
+    if (!upstream.ok) {
+      return {
+        status: upstream.status,
+        body: new TextEncoder().encode(upstream.reason),
+      };
+    }
+    const response = upstream.response;
     if (!response.ok) {
       return {
         status: response.status,
-        headers: CORS_PNA_HEADERS,
         body: new TextEncoder().encode(
           `Proxy target returned status: ${response.status} ${response.statusText}`,
         ),
@@ -567,34 +676,23 @@ export async function handleHlsProxyRequest(
       const manifestText = decryptFlixManifest(rawBuffer, playlistKey || undefined);
 
       if (manifestText.startsWith("#EXTM3U") || lowerPath.endsWith(".m3u8")) {
-        const rewrittenManifest = rewriteM3u8Manifest(
-          manifestText,
-          targetUrl,
-          origin,
-          proxyPathPrefix,
-          referer,
-          headersParam,
-          playlistKey,
-        );
-
-        const manifestBuf = Buffer.from(rewrittenManifest, "utf8");
-        if (manifestBuf.byteLength <= MAX_REDIS_CACHE_BYTES) {
+        const rawManifestBuf = Buffer.from(manifestText, "utf8");
+        if (rawManifestBuf.byteLength <= MAX_REDIS_CACHE_BYTES) {
           const payload: CachedProxyPayload = {
             contentType: "application/vnd.apple.mpegurl",
             cacheControl: "no-cache",
-            bodyBase64: manifestBuf.toString("base64"),
+            bodyBase64: rawManifestBuf.toString("base64"),
+            isRawManifest: true,
           };
           void redisSet(cacheKey, JSON.stringify(payload), PROXY_CACHE_TTL_MS);
         }
 
         return {
           status: 200,
-          headers: {
-            ...CORS_PNA_HEADERS,
-            "Content-Type": "application/vnd.apple.mpegurl",
-            "Cache-Control": "no-cache",
-          },
-          body: new Uint8Array(manifestBuf),
+          contentType: "application/vnd.apple.mpegurl",
+          cacheControl: "no-cache",
+          body: new Uint8Array(rawManifestBuf),
+          isRawManifest: true,
         };
       }
     }
@@ -624,11 +722,8 @@ export async function handleHlsProxyRequest(
 
     return {
       status: 200,
-      headers: {
-        ...CORS_PNA_HEADERS,
-        "Content-Type": finalContentType,
-        "Cache-Control": "public, max-age=3600",
-      },
+      contentType: finalContentType,
+      cacheControl: "public, max-age=3600",
       body: new Uint8Array(finalBody),
     };
   })();
@@ -636,16 +731,22 @@ export async function handleHlsProxyRequest(
   proxyInflight.set(cacheKey, workPromise);
   try {
     const result = await workPromise;
+    if (result.isRawManifest && result.status === 200) {
+      return renderManifestResponse(Buffer.from(result.body).toString("utf8"));
+    }
+    const outHeaders: Record<string, string> = { ...corsHeaders };
+    if (result.contentType) outHeaders["Content-Type"] = result.contentType;
+    if (result.cacheControl) outHeaders["Cache-Control"] = result.cacheControl;
     return new Response(new Uint8Array(result.body), {
       status: result.status,
-      headers: result.headers,
+      headers: outHeaders,
     });
   } catch (error: any) {
     return new Response(
       `Proxy server error: ${error?.message || "Unknown"}`,
       {
         status: 500,
-        headers: CORS_PNA_HEADERS,
+        headers: corsHeaders,
       },
     );
   } finally {

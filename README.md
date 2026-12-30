@@ -36,12 +36,15 @@ Copy the example environment file:
 cp .env.example .env
 ```
 
-| Variable                      | Required | Default                  | Description                                             |
-| ----------------------------- | -------- | ------------------------ | ------------------------------------------------------- |
-| `NEXT_PUBLIC_POCKETBASE_URL`  | Yes      | `http://localhost:8090`  | PocketBase instance URL                                 |
-| `REDIS_URL`                   | No       | _None_                   | Redis connection string (e.g. `redis://localhost:6379`) |
-| `NEXT_PUBLIC_LOCAL_PROXY_URL` | No       | `http://127.0.0.1:43210` | URL of the local Kitsune Companion                      |
-| `DOMAIN_URL`                  | No       | `localhost:3000`         | Host domain for OpenGraph cards                         |
+| Variable                      | Required | Default                  | Description                                                                                             |
+| ----------------------------- | -------- | ------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `NEXT_PUBLIC_POCKETBASE_URL`  | Yes      | `http://localhost:8090`  | PocketBase instance URL                                                                                 |
+| `REDIS_URL`                   | No       | _None_                   | Redis connection string (e.g. `redis://localhost:6379`)                                                 |
+| `NEXT_PUBLIC_LOCAL_PROXY_URL` | No       | `http://127.0.0.1:43210` | URL of the local Kitsune Companion                                                                      |
+| `DOMAIN_URL`                  | No       | `localhost:3000`         | Host domain for OpenGraph cards                                                                         |
+| `ALLOWED_ORIGINS`             | No       | `DOMAIN_URL` _(dev adds localhost)_ | Comma-separated origins allowed to call `/api/*` (e.g. `https://example.com,https://www.example.com`) |
+| `PROXY_SECRET`                | No       | _Random per process_     | Secret for HMAC-signing `/api/proxy` URLs (`openssl rand -hex 32`); set in prod for restarts/scaling   |
+| `STRICT_ORIGIN_CHECK`         | No       | `false`                  | Set to `true` to require an allowed `Origin`/`Referer` or same-origin `Sec-Fetch-Site` on `/api/proxy` |
 
 ---
 

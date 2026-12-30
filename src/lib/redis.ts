@@ -286,6 +286,27 @@ export async function redisKeys(pattern: string): Promise<string[]> {
   return Array.from(keys);
 }
 
+export async function redisIncrWithExpiry(
+  key: string,
+  windowMs: number,
+): Promise<{ count: number; ttlMs: number } | null> {
+  const fullKey = `kitsune:${key}`;
+  const count = await redisClient.exec(["INCR", fullKey]);
+  if (typeof count !== "number") return null;
+
+  if (count === 1) {
+    await redisClient.exec(["PEXPIRE", fullKey, Math.max(1000, Math.ceil(windowMs))]);
+    return { count, ttlMs: windowMs };
+  }
+
+  const pttl = await redisClient.exec(["PTTL", fullKey]);
+  if (typeof pttl === "number" && pttl === -1) {
+    await redisClient.exec(["PEXPIRE", fullKey, Math.max(1000, Math.ceil(windowMs))]);
+    return { count, ttlMs: windowMs };
+  }
+  return { count, ttlMs: typeof pttl === "number" && pttl > 0 ? pttl : windowMs };
+}
+
 export function isRedisConfigured(): boolean {
   return redisClient.isConfigured();
 }

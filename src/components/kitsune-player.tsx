@@ -57,6 +57,8 @@ function buildSubtitleProxyUrl(
     url: track.url,
     referer: track.headers?.Referer || track.headers?.referer || fallbackReferer,
     headers: track.headers,
+    proxyExp: track.proxyExp,
+    proxySig: track.proxySig,
   });
 }
 
@@ -102,6 +104,8 @@ function KitsunePlayer({
       referer: fallbackReferer,
       headers: firstSource.headers,
       playlistKey: firstSource.playlist_key,
+      proxyExp: firstSource.proxyExp,
+      proxySig: firstSource.proxySig,
     });
   }, [firstSource, fallbackReferer]);
 
@@ -193,12 +197,20 @@ function KitsunePlayer({
         html: track.lang || "Subtitle",
         url: track.url,
         headers: track.headers,
+        proxyExp: track.proxyExp,
+        proxySig: track.proxySig,
       })),
     ],
     async onSelect(item: any) {
       if (item.url && typeof item.url === "string") {
         const proxiedUrl = buildSubtitleProxyUrl(
-          { lang: item.html, url: item.url, headers: item.headers },
+          {
+            lang: item.html,
+            url: item.url,
+            headers: item.headers,
+            proxyExp: item.proxyExp,
+            proxySig: item.proxySig,
+          },
           refFallback,
         );
         if (proxiedUrl) {

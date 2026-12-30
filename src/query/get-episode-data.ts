@@ -52,6 +52,7 @@ export const getEpisodeData = async (
     referer: s.referer || s.headers?.Referer || s.headers?.referer || "",
     headers: s.headers,
     playlist_key: s.playlist_key || s.key,
+    ...(s.proxyExp && s.proxySig ? { proxyExp: s.proxyExp, proxySig: s.proxySig } : {}),
   }));
 
   const serverSubs =
@@ -74,6 +75,9 @@ export const getEpisodeData = async (
       default: Boolean(sub.default),
       ...(sub.format ? { format: sub.format } : {}),
       ...(sub.headers && typeof sub.headers === "object" ? { headers: sub.headers } : {}),
+      ...(sub.proxyExp && sub.proxySig
+        ? { proxyExp: sub.proxyExp, proxySig: sub.proxySig }
+        : {}),
     });
   }
 

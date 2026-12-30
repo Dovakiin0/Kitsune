@@ -48,6 +48,8 @@ export interface Track {
   default?: boolean;
   format?: string;
   headers?: Record<string, string>;
+  proxyExp?: string;
+  proxySig?: string;
 }
 
 export interface Intro {
@@ -67,4 +69,6 @@ export interface Source {
   referer?: string;
   headers?: Record<string, string>;
   playlist_key?: string;
+  proxyExp?: string;
+  proxySig?: string;
 }

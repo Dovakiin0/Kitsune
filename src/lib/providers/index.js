@@ -21,10 +21,6 @@ function json(data, status = 200) {
     status,
     headers: {
       "Content-Type": "application/json",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, OPTIONS",
-      "Access-Control-Allow-Headers": "*",
-      "Access-Control-Allow-Private-Network": "true",
       "Cache-Control": "public, max-age=300",
     },
   });
@@ -207,15 +203,7 @@ export default {
     const path = url.pathname;
 
     if (request.method === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "Access-Control-Allow-Origin":  "*",
-          "Access-Control-Allow-Methods": "GET, OPTIONS",
-          "Access-Control-Allow-Headers": "*",
-          "Access-Control-Allow-Private-Network": "true",
-        },
-      });
+      return new Response(null, { status: 204 });
     }
 
     let m = path.match(/^\/map\/(\d+)\/?$/);

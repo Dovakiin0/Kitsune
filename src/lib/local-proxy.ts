@@ -59,8 +59,11 @@ export function buildStreamProxyUrl(options: {
   referer?: string;
   headers?: Record<string, string>;
   playlistKey?: string;
+  proxyExp?: string;
+  proxySig?: string;
 }): string {
-  const proxyBase = isLocalProxyActive()
+  const useLocal = isLocalProxyActive();
+  const proxyBase = useLocal
     ? `${LOCAL_PROXY_BASE_URL}/proxy`
     : "/api/proxy";
 
@@ -74,6 +77,10 @@ export function buildStreamProxyUrl(options: {
   }
   if (options.playlistKey) {
     params.set("playlist_key", options.playlistKey);
+  }
+  if (!useLocal && options.proxyExp && options.proxySig) {
+    params.set("exp", options.proxyExp);
+    params.set("sig", options.proxySig);
   }
   return `${proxyBase}?${params.toString()}`;
 }

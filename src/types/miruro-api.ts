@@ -276,6 +276,8 @@ export interface StreamSourceItem {
   headers?: Record<string, string>;
   playlist_key?: string;
   key?: string;
+  proxyExp?: string;
+  proxySig?: string;
   subtitles?: Array<{
     url?: string;
     file?: string;
@@ -285,6 +287,8 @@ export interface StreamSourceItem {
     format?: string;
     headers?: Record<string, string>;
     default?: boolean;
+    proxyExp?: string;
+    proxySig?: string;
   }>;
   priority?: number;
   isActive?: boolean;
@@ -300,6 +304,8 @@ export interface SubtitleItem {
   format?: string;
   headers?: Record<string, string>;
   default?: boolean;
+  proxyExp?: string;
+  proxySig?: string;
 }
 
 export interface SkipInterval {

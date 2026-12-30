@@ -1,9 +1,9 @@
-import { CORS_PNA_HEADERS } from "@/lib/hls-proxy";
-import { NextResponse } from "next/server";
+import { getCorsHeaders, isOriginAllowed } from "@/lib/cors";
+import { NextRequest, NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   return NextResponse.json(
     {
       ok: true,
@@ -24,13 +24,18 @@ export async function GET() {
         "anipm",
       ],
     },
-    { headers: CORS_PNA_HEADERS },
+    { headers: getCorsHeaders(request) },
   );
 }
 
-export async function OPTIONS() {
+export async function OPTIONS(request: NextRequest) {
+  const origin = request.headers.get("origin");
+  const headers = getCorsHeaders(request);
+  if (origin && !isOriginAllowed(origin)) {
+    return new Response("Origin not allowed", { status: 403, headers });
+  }
   return new Response(null, {
     status: 204,
-    headers: CORS_PNA_HEADERS,
+    headers,
   });
 }
