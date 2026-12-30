@@ -7,9 +7,7 @@ const host =
 if (token) {
   posthog.init(token, {
     api_host: host,
-    ui_host: host.includes("eu.")
-      ? "https://eu.posthog.com"
-      : "https://us.posthog.com",
+    ui_host: "https://eu.posthog.com",
     defaults: "2026-08-30",
     // Web analytics & product analytics only
     capture_pageview: "history_change",
